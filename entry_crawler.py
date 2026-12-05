@@ -31,66 +31,17 @@ FEED_URL = "https://gangnambside.com/feed"
 ENTRY_TAG = "엔트리"
 MAX_AGE_HOURS = 20
 
-# 가게 이름(피드의 @가게명) -> storeNo. DB 가게 목록 기준.
-# 다른 이름(별칭)으로 올라오는 가게는 별칭도 같은 번호로 넣었다.
-# 여러 가게가 같이 쓰는 별칭(아우라, 굿데이)은 어느 가게인지 알 수 없어서 넣지 않았다.
-STORE_NO = {
-    "달토": 1,
-    "엘리트": 2, "사라있네": 2,
-    "시그넷": 3, "잭리빈": 3,
-    "유앤미": 4,
-    "도파민": 5,
-    "제우스": 6, "다소다": 6, "줄리아나": 6,
-    "쎄미": 7,
-    "갤럭시": 21,
-    "에덴": 51,
-    "워라벨": 52,
-    "에이스": 81, "레이스": 81,
-    "갤러리": 86,
-    "보스턴": 91,
-    "블랙홀": 92,
-    "수목원": 93,
-    "공공칠": 101, "옥타곤": 101, "퍼펙트": 101, "디저트": 101,
-    "구구단": 102, "알파벳": 102, "멀리건": 102,
-    "다미아": 103, "MK": 103, "블렌딩": 103,
-    "세이렌": 104, "테란": 104, "리조트": 104,
-    "비기닝": 105, "인트로": 105, "레이블": 105,
-    "어나더": 106, "썸데이": 106,
-    "타이밍": 107, "어게인": 107,
-    "도깨비": 108, "스테이": 108,
-    "임팩트": 109,
-    "피카소": 110, "킹스맨": 110,
-    "파티원": 131, "에이원": 131,
-    "베이직": 132, "유니크": 132,
-    "라이징": 133,
-    "소나무": 134, "클래스": 134,
-    "웸블리": 135,
-    "오스카": 136,
-    "플러팅": 137,
-    "엔나인": 138, "마카롱": 138,
-    "퍼스트": 139,
-    "오로라": 140,
-    "더갤러리": 141, "더글로리": 141, "크크": 141,
-    "루이즈": 142,
-    "괜찮아": 143,
-    "엘리스": 151, "앨리스": 151, "미슐랭": 151,
-    "레이디": 152, "타임즈": 152,
-    "디즈니": 153, "메이비": 153,
-    "2.4": 154,
-    "청담동": 155, "홈런볼": 155,
-    "퀄리티": 156,
-    "켈리": 157,
-    "에테르": 171, "온리원": 171,
-    "루미에르": 172, "굿플레이스": 172, "망고": 172,
-    "원픽": 173, "디오픈": 173, "프렌즈": 173,
-    "트리니티": 174,
-    "데이지": 175,
-    "바지": 176,
-    "코드원": 177,
-    "주파수": 178,
-    "루트": 179,
-    "헤르티지": 180,
-}
+# 가게 이름(피드의 @가게명) -> storeNo.
+# DB(chatBot_DB.INFO_STORE)의 storeName / storeOldName(쉼표로 구분한 별칭)에서 읽어 채운다.
+# 코드를 고치지 않아도 DB 내용이 바뀌면 다음 실행(감시 중에는 다음 확인 주기)부터 반영된다.
+STORE_NO: dict[str, int] = {}
+
+
+def set_store_map(mapping: dict[str, int]) -> None:
+    """STORE_NO 를 새 매핑으로 통째로 바꾼다."""
+    STORE_NO.clear()
+    STORE_NO.update(mapping)
+
 
 COUNT_RE = re.compile(r"(\d+)\s*명")
 DATE_RE = re.compile(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일")
@@ -216,11 +167,11 @@ def todays_entries(
 
 def rows_for_post(post: EntryPost) -> list[dict] | None:
     """게시글 하나의 명단을 {storeNo, workerName} 행으로 만든다. storeNo 미지정 가게는 None."""
-    store_no = STORE_NO.get(post.shop_name)
+    store_no = STORE_NO.get(post.shop_name.strip())
     if store_no is None:
         print(
             f"[warn] storeNo 미지정 가게 건너뜀: {post.shop_name} ({post.shop_slug})"
-            " -> STORE_NO 에 추가하세요",
+            " -> DB INFO_STORE 의 storeName/storeOldName 에 추가하세요",
             file=sys.stderr,
         )
         return None
@@ -299,6 +250,11 @@ def main(argv: list[str] | None = None) -> int:
             html = f.read()
     else:
         html = fetch_feed_html(args.url, max_hours=args.max_hours, headless=not args.headful)
+
+    from entry_db import load_store_map
+
+    set_store_map(load_store_map())
+    print(f"[info] INFO_STORE 에서 가게 이름 {len(STORE_NO)}개를 읽음", file=sys.stderr)
 
     rows = todays_entries(parse_feed_html(html), args.max_hours)
 
