@@ -65,28 +65,56 @@ def _connect():
     return pymysql.connect(**load_db_config())
 
 
+# 같은 경고를 확인 주기마다 반복해서 찍지 않도록 이미 알린 내용을 기억한다
+_warned: set[tuple] = set()
+
+
+def _warn_once(level: int, msg: str, *args) -> None:
+    key = (msg, *args)
+    if key not in _warned:
+        _warned.add(key)
+        log.log(level, msg, *args)
+
+
+def _add_unique(mapping: dict[str, int], names, store_no: int, dropped: dict[str, set]) -> None:
+    for name in names:
+        if name in dropped:
+            dropped[name].add(store_no)
+        elif mapping.setdefault(name, store_no) != store_no:
+            dropped[name] = {mapping.pop(name), store_no}
+
+
 def build_store_map(records) -> dict[str, int]:
     """(storeNo, storeName, storeOldName) 행들로 {가게 이름/별칭: storeNo} 를 만든다.
 
-    storeOldName 은 쉼표 등으로 구분한 별칭 목록이다. 서로 다른 가게가 같은 이름을 쓰면
-    어느 가게인지 알 수 없으므로 그 이름은 매핑에서 뺀다.
+    storeName(현재 이름)이 우선이다. storeOldName(쉼표 등으로 구분한 이전 이름)은
+    어떤 가게의 현재 이름과도 겹치지 않을 때만 보조로 쓴다. 이전 이름끼리 여러 가게에
+    겹치면 어느 가게인지 알 수 없으므로 그 이름만 뺀다.
     """
-    mapping: dict[str, int] = {}
-    ambiguous: set[str] = set()
-    for store_no, store_name, old_names in records:
-        store_no = int(store_no)
-        names = [store_name or ""] + ALIAS_SPLIT_RE.split(old_names or "")
-        for name in (n.strip() for n in names):
-            if not name or name in ambiguous:
-                continue
-            prev = mapping.get(name)
-            if prev is not None and prev != store_no:
-                log.warning("여러 가게가 같이 쓰는 이름이라 제외: %s (%s, %s)", name, prev, store_no)
-                del mapping[name]
-                ambiguous.add(name)
-                continue
-            mapping[name] = store_no
-    return mapping
+    records = [(int(no), (name or "").strip(), old or "") for no, name, old in records]
+
+    # 1) 현재 이름
+    current: dict[str, int] = {}
+    dup_current: dict[str, set] = {}
+    for store_no, store_name, _ in records:
+        if store_name:
+            _add_unique(current, [store_name], store_no, dup_current)
+    for name, nos in dup_current.items():
+        _warn_once(logging.WARNING, "storeName 이 여러 가게에 중복되어 제외: %s %s",
+                   name, tuple(sorted(nos)))
+
+    # 2) 이전 이름: 현재 이름(중복으로 뺀 것 포함)과 겹치면 무시
+    taken = set(current) | set(dup_current)
+    old: dict[str, int] = {}
+    dup_old: dict[str, set] = {}
+    for store_no, _, old_names in records:
+        names = {n.strip() for n in ALIAS_SPLIT_RE.split(old_names)} - taken - {""}
+        _add_unique(old, names, store_no, dup_old)
+    for name, nos in dup_old.items():
+        _warn_once(logging.INFO, "이전 이름이 여러 가게에 겹쳐 사용 안 함: %s %s",
+                   name, tuple(sorted(nos)))
+
+    return {**old, **current}
 
 
 def load_store_map(conn=None) -> dict[str, int]:

@@ -81,11 +81,21 @@ class StoreMapTest(unittest.TestCase):
             "바빌론": 100, "타이밍": 100, "어게인": 100, "쎄미": 7,
         })
 
-    def test_name_shared_by_two_stores_is_dropped(self):
+    def test_current_name_wins_over_old_name(self):
+        # 갤러리: 86 의 현재 이름이자 138 의 이전 이름 -> 86
+        mapping = build_store_map([(86, "갤러리", None), (138, "엔나인", "마카롱,갤러리")])
+        self.assertEqual(mapping, {"갤러리": 86, "엔나인": 138, "마카롱": 138})
+
+    def test_old_name_shared_by_stores_is_dropped_but_current_names_kept(self):
+        with self.assertLogs("entry_db", "INFO"):
+            mapping = build_store_map([(7, "쎄미", "아우라"), (137, "플러팅", "아우라"),
+                                       (140, "오로라", "아우라")])
+        self.assertEqual(mapping, {"쎄미": 7, "플러팅": 137, "오로라": 140})
+
+    def test_duplicate_current_name_is_dropped(self):
         with self.assertLogs("entry_db", "WARNING"):
-            mapping = build_store_map([(1, "가게A", "아우라"), (2, "가게B", "아우라,굿데이"),
-                                       (3, "가게C", "아우라")])
-        self.assertEqual(mapping, {"가게A": 1, "가게B": 2, "굿데이": 2, "가게C": 3})
+            mapping = build_store_map([(1, "같은", None), (2, "같은", "다른")])
+        self.assertEqual(mapping, {"다른": 2})
 
     def test_load_store_map_reads_info_store(self):
         conn = FakeConn(records=[(2, "엘리트", "사라있네")])
