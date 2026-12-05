@@ -76,6 +76,41 @@ class RunOnceTest(unittest.TestCase):
         self.assertEqual(state, {})
 
 
+class StoreRefreshTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_path = Path(self.tmp.name) / "seen.json"
+        self.saved = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        entry_crawler.set_store_map(TEST_STORE_NO)
+
+    def save(self, rows):
+        self.saved.append(rows)
+        return len(rows)
+
+    def test_db_change_applies_on_next_poll(self):
+        state = {}
+        stores = {"앨리스": 100}  # 퀄리티는 아직 DB 에 없음
+        run_once(lambda: HTML, self.save, state, self.state_path, load_stores=lambda: dict(stores))
+        self.assertEqual({rows[0]["storeNo"] for rows in self.saved}, {100})
+
+        self.saved.clear()
+        stores["퀄리티"] = 555  # DB 에 가게 추가 -> 재시작 없이 다음 확인에서 저장
+        run_once(lambda: HTML, self.save, state, self.state_path, load_stores=lambda: dict(stores))
+        self.assertEqual([rows[0]["storeNo"] for rows in self.saved], [555])
+
+    def test_keeps_previous_map_when_db_read_fails(self):
+        def broken():
+            raise RuntimeError("db down")
+
+        with self.assertLogs("entry_watcher", "ERROR"):
+            run_once(lambda: HTML, self.save, {}, self.state_path, load_stores=broken)
+        self.assertEqual(entry_crawler.STORE_NO, TEST_STORE_NO)
+        self.assertEqual(len(self.saved), 3)
+
+
 class StateTest(unittest.TestCase):
     def test_prunes_old_records(self):
         with tempfile.TemporaryDirectory() as d:

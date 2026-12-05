@@ -1,7 +1,7 @@
 """gangnambside.com 피드를 주기적으로 확인해서 새 엔트리 글을 MySQL 에 넣는다.
 
 동작:
-    1. INTERVAL 초마다 피드를 크롤링한다.
+    1. INTERVAL 초마다 DB INFO_STORE 에서 가게 목록을 다시 읽고 피드를 크롤링한다.
     2. 20시간 이내 '엔트리' 글 중 아직 처리하지 않은 글을 찾는다.
     3. 그 글의 명단을 ENTRY_TODAY / ENTRY_ALLDAY 에 넣는다 (entry_db.save_entries).
     4. 처리한 글은 seen_posts.json 에 기록해서, 재시작해도 다시 넣지 않는다.
@@ -31,8 +31,10 @@ from entry_crawler import (
     EntryPost,
     fetch_feed_html,
     is_recent,
+    STORE_NO,
     parse_feed_html,
     rows_for_post,
+    set_store_map,
 )
 
 STATE_FILE = Path(__file__).with_name("seen_posts.json")
@@ -75,14 +77,21 @@ def run_once(
     state_path: Path,
     max_hours: float = MAX_AGE_HOURS,
     skip: bool = False,
+    load_stores: Callable[[], dict[str, int]] | None = None,
 ) -> int:
-    """피드를 한 번 확인해 새 글을 저장하고, 저장한 행 수를 돌려준다."""
+    """피드를 한 번 확인해 새 글을 저장하고, 저장한 행 수를 돌려준다.
+
+    load_stores 를 주면 확인할 때마다 가게 매핑(STORE_NO)을 새로 읽어서,
+    DB 의 가게 정보가 바뀌면 재시작 없이 다음 확인부터 반영한다.
+    """
+    if load_stores is not None:
+        refresh_store_map(load_stores)
     posts = parse_feed_html(fetch())
     saved = 0
     for post in find_new_posts(posts, state, max_hours):
         rows = rows_for_post(post)
         if rows is None:
-            # storeNo 를 추가한 뒤 재시작하면 넣을 수 있도록 기록하지 않는다
+            # DB INFO_STORE 에 가게를 추가하면 다음 확인 때 넣을 수 있도록 기록하지 않는다
             continue
         if skip:
             log.info("건너뜀(기존 글): %s %s", post.shop_name, post.time_text)
@@ -96,6 +105,25 @@ def run_once(
         state[post.key] = datetime.now().isoformat(timespec="seconds")
         save_state(state_path, state)
     return saved
+
+
+def refresh_store_map(load_stores: Callable[[], dict[str, int]]) -> None:
+    """가게 매핑을 다시 읽는다. 읽기에 실패하면 이전 매핑을 그대로 쓴다(처음이면 예외)."""
+    try:
+        mapping = load_stores()
+    except Exception:
+        if not STORE_NO:
+            raise
+        log.exception("INFO_STORE 읽기 실패: 이전 가게 목록(%d개)으로 계속합니다", len(STORE_NO))
+        return
+    if not mapping:
+        if not STORE_NO:
+            raise RuntimeError("INFO_STORE 에 가게 정보가 없습니다")
+        log.warning("INFO_STORE 가 비어 있음: 이전 가게 목록(%d개)으로 계속합니다", len(STORE_NO))
+        return
+    if mapping != STORE_NO:
+        log.info("가게 목록 갱신: 이름 %d개 (INFO_STORE)", len(mapping))
+    set_store_map(mapping)
 
 
 def install_stop_handlers() -> threading.Event:
@@ -137,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         datefmt="%Y-%m-%d %H:%M:%S")
 
-    from entry_db import load_db_config, save_entries
+    from entry_db import load_db_config, load_store_map, save_entries
 
     load_db_config()  # 접속 정보가 없으면 시작할 때 바로 알린다
     stop = install_stop_handlers()
@@ -150,7 +178,8 @@ def main(argv: list[str] | None = None) -> int:
     log.info("감시 시작: %s (%d초 간격)", args.url, args.interval)
     while not stop.is_set():
         try:
-            saved = run_once(fetch, save_entries, state, args.state, args.max_hours, skip)
+            saved = run_once(fetch, save_entries, state, args.state, args.max_hours, skip,
+                             load_stores=load_store_map)
             skip = False
             log.info("확인 완료: 새로 저장 %d행", saved)
         except Exception:
